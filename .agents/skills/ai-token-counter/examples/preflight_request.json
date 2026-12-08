@@ -1,0 +1,24 @@
+{
+  "system": "你是一位嚴謹的系統架構師，請使用台灣繁體中文回答。",
+  "messages": [
+    {
+      "role": "user",
+      "content": "請比較 OpenAI、Anthropic 與 Google Gemini 的官方 Token 計算機制差異。"
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "name": "get_pricing",
+      "description": "查詢指定 AI 模型的每百萬 Token 單價",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "provider": { "type": "string" },
+          "model": { "type": "string" }
+        },
+        "required": ["provider", "model"]
+      }
+    }
+  ]
+}
