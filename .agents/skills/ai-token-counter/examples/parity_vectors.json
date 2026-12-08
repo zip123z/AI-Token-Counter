@@ -1,0 +1,129 @@
+{
+  "schema_version": "2.0.0",
+  "postflight_cases": [
+    {
+      "name": "openai_responses_snapshot_cached_discount",
+      "provider": "auto",
+      "model": "unknown",
+      "raw": {
+        "model": "gpt-4.1-mini-2025-04-14",
+        "usage": {
+          "input_tokens": 10000,
+          "input_tokens_details": { "cached_tokens": 4000 },
+          "output_tokens": 2000,
+          "output_tokens_details": { "reasoning_tokens": 0 },
+          "total_tokens": 12000
+        }
+      },
+      "expected": {
+        "provider": "openai",
+        "matched_model": "gpt-4.1-mini",
+        "input_tokens": 10000,
+        "cached_input_tokens": 4000,
+        "output_tokens": 2000,
+        "total_tokens": 12000,
+        "estimated_usd": 0.006,
+        "estimated_twd": 0.195
+      }
+    },
+    {
+      "name": "anthropic_excludes_cached_from_input",
+      "provider": "auto",
+      "model": "unknown",
+      "raw": {
+        "model": "claude-3-5-sonnet-20241022",
+        "usage": {
+          "input_tokens": 1000,
+          "cache_creation_input_tokens": 2000,
+          "cache_read_input_tokens": 5000,
+          "output_tokens": 1000
+        }
+      },
+      "expected": {
+        "provider": "anthropic",
+        "matched_model": "claude-3-5-sonnet",
+        "input_tokens": 1000,
+        "cached_input_tokens": 5000,
+        "cache_creation_tokens": 2000,
+        "output_tokens": 1000,
+        "total_tokens": 9000,
+        "estimated_usd": 0.027,
+        "estimated_twd": 0.8775
+      }
+    },
+    {
+      "name": "google_gemini_image_fallback_per_image",
+      "provider": "google",
+      "model": "gemini-3.1-flash-image-preview",
+      "image_count": 1,
+      "raw": {
+        "usageMetadata": {
+          "promptTokenCount": 1000,
+          "candidatesTokenCount": 0,
+          "totalTokenCount": 1000
+        }
+      },
+      "expected": {
+        "provider": "google",
+        "matched_model": "gemini-3.1-flash-image-preview",
+        "input_tokens": 1000,
+        "cached_input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 1000,
+        "estimated_usd": 0.0675,
+        "estimated_twd": 2.19375
+      }
+    },
+    {
+      "name": "google_gemini_thinking_tokens",
+      "provider": "auto",
+      "model": "gemini-2.5-flash",
+      "raw": {
+        "usageMetadata": {
+          "promptTokenCount": 2000,
+          "cachedContentTokenCount": 1000,
+          "candidatesTokenCount": 1000,
+          "thoughtsTokenCount": 200,
+          "totalTokenCount": 3200
+        }
+      },
+      "expected": {
+        "provider": "google",
+        "matched_model": "gemini-2.5-flash",
+        "input_tokens": 2000,
+        "cached_input_tokens": 1000,
+        "output_tokens": 1000,
+        "reasoning_tokens": 200,
+        "total_tokens": 3200,
+        "estimated_usd": 0.00283,
+        "estimated_twd": 0.091975
+      }
+    }
+  ],
+  "heuristic_cases": [
+    {
+      "name": "cjk_anthropic_8_chars",
+      "provider": "anthropic",
+      "model": "claude-3-5-sonnet",
+      "text": "繁體中文測試句子",
+      "expected_input_tokens": 16
+    },
+    {
+      "name": "mixed_cjk_latin_code_openai",
+      "provider": "openai",
+      "model": "gpt-4.1-mini",
+      "text": "建立 API: POST /api/plan {id: 1}",
+      "expected_input_tokens": 15
+    }
+  ],
+  "tts_cases": [
+    {
+      "name": "zh_tw_standard_speed",
+      "text": "歡迎來到構想研究所，開始系統規劃導覽。",
+      "speed": 1.0,
+      "model": "gpt-4o-mini-tts",
+      "expected_input_tokens": 24,
+      "expected_output_tokens": 125
+    }
+  ]
+}

@@ -23,9 +23,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "2.0.0"
 SCRIPT_DIR = Path(__file__).resolve().parent
 MATRIX_PATH = SCRIPT_DIR.parent / "references" / "provider-matrix.json"
+PRICING_PATH = SCRIPT_DIR.parent / "references" / "pricing-table.json"
 
 CODE_PUNCTUATION = set("{}[]()<>=;:,./\\|+-*&^%$#@!~`\"'")
 
@@ -34,6 +35,115 @@ def load_provider_matrix() -> Dict[str, Any]:
     """Load the canonical provider-matrix.json."""
     with MATRIX_PATH.open("r", encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def load_pricing_table() -> Dict[str, Any]:
+    """Load the canonical pricing-table.json."""
+    with PRICING_PATH.open("r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _round6(value: float) -> float:
+    v = max(0.0, float(value or 0.0))
+    return math.floor(v * 1_000_000 + 0.5) / 1_000_000
+
+
+def resolve_model_pricing(
+    model: str,
+    pricing_table: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Resolve model pricing via exact match, prefix match, or vendor-prefixed suffix match."""
+    pt = pricing_table or load_pricing_table()
+    models = pt.get("models") or {}
+    key = str(model or "").strip().lower()
+    if not key:
+        return None
+    if key in models:
+        return {"matched_model": key, **models[key]}
+    sorted_keys = sorted(models.keys(), key=len, reverse=True)
+    for k in sorted_keys:
+        if (
+            key.startswith(k + "-")
+            or key.startswith(k + ":")
+            or ("." + k) in key
+            or ("/" + k) in key
+        ):
+            return {"matched_model": k, **models[k]}
+    return None
+
+
+def estimate_cost(
+    model: str,
+    tokens: Dict[str, int],
+    *,
+    provider: str = "generic",
+    image_count: int = 0,
+    usd_to_twd: Optional[float] = None,
+    pricing_table: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Calculate USD/TWD estimated cost from normalized token counts."""
+    pt = pricing_table or load_pricing_table()
+    rate_twd = float(usd_to_twd) if usd_to_twd and usd_to_twd > 0 else float(pt.get("default_usd_to_twd", 32.5))
+    effective_date = str(pt.get("effective_date", ""))
+    rate = resolve_model_pricing(model, pt)
+    if not rate:
+        return {
+            "priced": False,
+            "matched_model": None,
+            "pricing_effective_date": effective_date,
+            "currency": "USD",
+            "estimated_usd": 0.0,
+            "usd_to_twd": rate_twd,
+            "estimated_twd": 0.0,
+            "breakdown": {
+                "input_usd": 0.0,
+                "cached_input_usd": 0.0,
+                "cache_creation_usd": 0.0,
+                "output_usd": 0.0,
+                "image_fallback_usd": 0.0,
+            },
+        }
+
+    prov = str(provider or rate.get("provider") or "generic").lower()
+    includes_cached_map = pt.get("provider_input_includes_cached") or {}
+    input_includes_cached = bool(includes_cached_map.get(prov, True))
+
+    safe_input = max(0, _safe_int(tokens.get("input_tokens")))
+    safe_cached = max(0, _safe_int(tokens.get("cached_input_tokens")))
+    if input_includes_cached:
+        safe_cached = min(safe_input, safe_cached)
+        billable_input = max(0, safe_input - safe_cached)
+    else:
+        billable_input = safe_input
+    safe_cache_create = max(0, _safe_int(tokens.get("cache_creation_tokens")))
+    safe_output = max(0, _safe_int(tokens.get("output_tokens")))
+
+    input_usd = (billable_input * float(rate.get("input", 0.0))) / 1_000_000
+    cached_usd = (safe_cached * float(rate.get("cached_input", rate.get("input", 0.0)))) / 1_000_000
+    cache_create_usd = (safe_cache_create * float(rate.get("cache_creation", rate.get("input", 0.0)))) / 1_000_000
+    output_usd = (safe_output * float(rate.get("output", 0.0))) / 1_000_000
+    image_fallback_usd = 0.0
+    if image_count > 0 and safe_output == 0 and rate.get("per_image_usd"):
+        image_fallback_usd = float(image_count) * float(rate["per_image_usd"])
+
+    total_usd = _round6(input_usd + cached_usd + cache_create_usd + output_usd + image_fallback_usd)
+    total_twd = _round6(total_usd * rate_twd)
+    return {
+        "priced": True,
+        "matched_model": rate["matched_model"],
+        "pricing_effective_date": effective_date,
+        "currency": "USD",
+        "estimated_usd": total_usd,
+        "usd_to_twd": rate_twd,
+        "estimated_twd": total_twd,
+        "breakdown": {
+            "input_usd": _round6(input_usd),
+            "cached_input_usd": _round6(cached_usd),
+            "cache_creation_usd": _round6(cache_create_usd),
+            "output_usd": _round6(output_usd),
+            "image_fallback_usd": _round6(image_fallback_usd),
+        },
+    }
 
 
 def _is_cjk_char(ch: str) -> bool:
@@ -74,9 +184,28 @@ def _build_report(
     method: str,
     warnings: Optional[List[str]] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    image_count: int = 0,
+    usd_to_twd: Optional[float] = None,
+    pricing_table: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     if total_tokens is None:
         total_tokens = input_tokens + output_tokens
+    tokens = {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cached_input_tokens": cached_input_tokens,
+        "cache_creation_tokens": cache_creation_tokens,
+        "reasoning_tokens": reasoning_tokens,
+        "total_tokens": total_tokens,
+    }
+    cost = estimate_cost(
+        model,
+        tokens,
+        provider=provider,
+        image_count=image_count,
+        usd_to_twd=usd_to_twd,
+        pricing_table=pricing_table,
+    )
     return {
         "schema_version": SCHEMA_VERSION,
         "mode": mode,
@@ -85,14 +214,8 @@ def _build_report(
         "tier": tier,
         "authoritative": authoritative,
         "confidence": confidence,
-        "tokens": {
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "cached_input_tokens": cached_input_tokens,
-            "cache_creation_tokens": cache_creation_tokens,
-            "reasoning_tokens": reasoning_tokens,
-            "total_tokens": total_tokens,
-        },
+        "tokens": tokens,
+        "cost": cost,
         "method": method,
         "warnings": warnings or [],
         "metadata": metadata or {},
@@ -204,10 +327,19 @@ def normalize_usage(
     raw: Dict[str, Any],
     provider: str = "auto",
     model: str = "unknown",
+    *,
+    image_count: int = 0,
+    usd_to_twd: Optional[float] = None,
+    pricing_table: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Normalize raw provider inference response or usage dict into TokenReport."""
+    """Normalize raw provider inference response or usage dict into TokenReport (v2.0.0 with cost)."""
     resolved_provider = detect_provider_from_usage(raw) if provider == "auto" else provider.lower()
     resolved_model = model if model != "unknown" else str(raw.get("model", "unknown"))
+    cost_kw: Dict[str, Any] = {
+        "image_count": image_count,
+        "usd_to_twd": usd_to_twd,
+        "pricing_table": pricing_table,
+    }
 
     if resolved_provider == "google":
         meta = raw.get("usageMetadata") if isinstance(raw.get("usageMetadata"), dict) else raw
@@ -230,6 +362,7 @@ def normalize_usage(
             total_tokens=total,
             method="google.usageMetadata",
             metadata={"currency_basis": "billing_usage"},
+            **cost_kw,
         )
 
     if resolved_provider == "anthropic":
@@ -256,6 +389,7 @@ def normalize_usage(
                 "currency_basis": "billing_usage",
                 "note": "Anthropic input_tokens excludes cache_read and cache_creation; total_tokens sums all input and output buckets.",
             },
+            **cost_kw,
         )
 
     if resolved_provider == "bedrock":
@@ -279,6 +413,7 @@ def normalize_usage(
             total_tokens=total,
             method="bedrock.usage",
             metadata={"currency_basis": "billing_usage"},
+            **cost_kw,
         )
 
     if resolved_provider == "cohere":
@@ -298,6 +433,7 @@ def normalize_usage(
             total_tokens=inp + out,
             method="cohere.meta.billed_units",
             metadata={"currency_basis": "billing_usage"},
+            **cost_kw,
         )
 
     if resolved_provider == "ollama":
@@ -315,6 +451,7 @@ def normalize_usage(
             total_tokens=inp + out,
             method="ollama.eval_counts",
             metadata={"currency_basis": "billing_usage"},
+            **cost_kw,
         )
 
     # OpenAI Responses / Chat Completions / DeepSeek / xAI / Mistral / vLLM / Generic
@@ -354,6 +491,42 @@ def normalize_usage(
         total_tokens=total,
         method=method,
         metadata={"currency_basis": "billing_usage"},
+        **cost_kw,
+    )
+
+
+def estimate_tts_usage(
+    text: str,
+    *,
+    speed: float = 1.0,
+    model: str = "gpt-4o-mini-tts",
+    provider: str = "openai",
+    usd_to_twd: Optional[float] = None,
+    pricing_table: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Estimate text input and audio output tokens for binary TTS endpoints without usage JSON."""
+    clean = str(text or "").strip()
+    cjk = sum(1 for ch in clean if _is_cjk_char(ch))
+    other = max(0, len(clean) - cjk)
+    input_tokens = max(1, math.floor(cjk * 1.25 + other * 0.35 + 0.5))
+    eff_speed = float(speed) if speed and float(speed) > 0 else 1.0
+    est_seconds = max(1.0, (cjk / 3.8 + other / 14.0) / eff_speed)
+    output_tokens = max(25, math.floor(est_seconds * 25.0 + 0.5))
+    return _build_report(
+        mode="postflight",
+        provider=provider,
+        model=model,
+        tier="tier3_heuristic",
+        authoritative=False,
+        confidence="estimated",
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=input_tokens + output_tokens,
+        method="heuristic.tts_audio_stream_v1",
+        warnings=["TTS audio stream endpoint does not return token usage JSON; tokens and cost are estimated from text length and speed."],
+        metadata={"currency_basis": "heuristic_tts", "cjk_chars": cjk, "other_chars": other, "speed": eff_speed},
+        usd_to_twd=usd_to_twd,
+        pricing_table=pricing_table,
     )
 
 
@@ -903,16 +1076,28 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_count.add_argument("--timeout", type=int, default=15, help="HTTP timeout in seconds (default: 15).")
 
     # normalize
-    p_norm = sub.add_parser("normalize", help="Tier 0 post-flight billing usage normalization.")
+    p_norm = sub.add_parser("normalize", help="Tier 0 post-flight billing usage normalization with cost estimation.")
     p_norm.add_argument("--provider", default="auto", help="Provider key or 'auto' (default: auto).")
     p_norm.add_argument("--model", default="unknown", help="Model identifier (overrides payload if set).")
     p_norm.add_argument("--input", dest="input_path", default="-", help="JSON file path or '-' for stdin.")
+    p_norm.add_argument("--image-count", type=int, default=0, help="Generated image count for per-image fallback pricing.")
+    p_norm.add_argument("--usd-to-twd", type=float, default=None, help="Optional USD to TWD exchange rate override.")
+
+    # estimate-tts
+    p_tts = sub.add_parser("estimate-tts", help="Estimate tokens and cost for binary TTS audio streams.")
+    p_tts.add_argument("--text", required=True, help="Spoken text sent to TTS endpoint.")
+    p_tts.add_argument("--model", default="gpt-4o-mini-tts", help="TTS model name (default: gpt-4o-mini-tts).")
+    p_tts.add_argument("--speed", type=float, default=1.0, help="Speech speed multiplier (default: 1.0).")
+    p_tts.add_argument("--usd-to-twd", type=float, default=None, help="Optional USD to TWD exchange rate override.")
 
     # check-env
     sub.add_parser("check-env", help="Inspect available Tier 1 API keys and Tier 2 local libraries.")
 
     # providers
     sub.add_parser("providers", help="Print the canonical provider-matrix.json.")
+
+    # pricing
+    sub.add_parser("pricing", help="Print the canonical pricing-table.json.")
 
     return parser
 
@@ -926,9 +1111,24 @@ def main(argv: Optional[List[str]] = None) -> int:
             result = check_environment()
         elif args.command == "providers":
             result = load_provider_matrix()
+        elif args.command == "pricing":
+            result = load_pricing_table()
+        elif args.command == "estimate-tts":
+            result = estimate_tts_usage(
+                args.text,
+                speed=args.speed,
+                model=args.model,
+                usd_to_twd=args.usd_to_twd,
+            )
         elif args.command == "normalize":
             raw = _read_json_arg(args.input_path)
-            result = normalize_usage(raw, provider=args.provider, model=args.model)
+            result = normalize_usage(
+                raw,
+                provider=args.provider,
+                model=args.model,
+                image_count=args.image_count,
+                usd_to_twd=args.usd_to_twd,
+            )
         elif args.command == "count":
             text_val = args.text
             payload_val = None
