@@ -75,3 +75,10 @@ python3 -m unittest discover -s .agents/skills/ai-token-counter/tests -v
 # 2. Node.js 22+ 單元測試與跨語言測試向量驗證
 node --test .agents/skills/ai-token-counter/tests/test_token_counter.mjs
 ```
+
+## 四、跨系統通用整合提示詞（一鍵交給 AI 實作）
+
+若要在其他系統（如排班系統、CRM、ERP、SaaS 產品）快速導入相同架構的「AI 真實 Token 與預估費用」後端紀錄、查詢 API 與前端 KPI／明細彈窗，可直接複製使用本儲存庫提供的通用設計提示詞：
+
+* 通用提示詞文件：[PROMPTS/integration-prompt.md](./PROMPTS/integration-prompt.md)
+* 使用方式：複製該文件內的提示詞區塊，依目標專案替換 `[專案名稱]`、`[業務歸屬鍵]` 與 `[功能中文對照表]` 後貼給 AI 開發助手即可自動導入 `AI-Token-Counter` Git Submodule 與完整前後端實作。
